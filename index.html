@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Screen Share</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .container {
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            overflow: hidden;
+            max-width: 1400px;
+            width: 100%;
+        }
+
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 20px 30px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .header h1 {
+            font-size: 24px;
+            font-weight: 600;
+        }
+
+        .status {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 14px;
+        }
+
+        .status-dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background: #ff4444;
+            animation: pulse 2s infinite;
+        }
+
+        .status-dot.connected {
+            background: #00ff88;
+        }
+
+        @keyframes pulse {
+            0%, 100% {
+                opacity: 1;
+            }
+            50% {
+                opacity: 0.5;
+            }
+        }
+
+        .viewer-container {
+            position: relative;
+            background: #000;
+            min-height: 500px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #canvas {
+            max-width: 100%;
+            max-height: 80vh;
+            display: block;
+            margin: 0 auto;
+        }
+
+        .controls {
+            background: #f8f9fa;
+            padding: 20px 30px;
+            display: flex;
+            gap: 15px;
+            align-items: center;
+            border-top: 1px solid #e9ecef;
+        }
+
+        button {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 6px;
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+
+        .btn-primary {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+
+        .btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(102, 126, 234, 0.4);
+        }
+
+        .btn-secondary {
+            background: #6c757d;
+            color: white;
+        }
+
+        .btn-secondary:hover {
+            background: #5a6268;
+        }
+
+        .info {
+            margin-left: auto;
+            font-size: 14px;
+            color: #6c757d;
+        }
+
+        .loading {
+            color: white;
+            font-size: 18px;
+        }
+
+        .loading::after {
+            content: '...';
+            animation: dots 1.5s infinite;
+        }
+
+        @keyframes dots {
+            0%, 20% {
+                content: '.';
+            }
+            40% {
+                content: '..';
+            }
+            60%, 100% {
+                content: '...';
+            }
+        }
+
+        .error {
+            color: #ff4444;
+            padding: 20px;
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>Screen Share</h1>
+            <div class="status">
+                <div class="status-dot" id="statusDot"></div>
+                <span id="statusText">Disconnected</span>
+            </div>
+        </div>
+        <div class="viewer-container" id="viewerContainer">
+            <div class="loading">Connecting to screen</div>
+            <canvas id="canvas" style="display: none;"></canvas>
+        </div>
+        <div class="controls">
+            <button class="btn-primary" id="connectBtn" onclick="connect()">Connect</button>
+            <button class="btn-secondary" id="disconnectBtn" onclick="disconnect()" disabled>Disconnect</button>
+            <button class="btn-secondary" onclick="requestFullUpdate()">Refresh</button>
+            <div class="info">
+                <span id="fpsInfo">FPS: 0</span>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let ws = null;
+        let canvas = document.getElementById('canvas');
+        let ctx = canvas.getContext('2d');
+        let statusDot = document.getElementById('statusDot');
+        let statusText = document.getElementById('statusText');
+        let viewerContainer = document.getElementById('viewerContainer');
+        let connectBtn = document.getElementById('connectBtn');
+        let disconnectBtn = document.getElementById('disconnectBtn');
+        let fpsInfo = document.getElementById('fpsInfo');
+
+        let buffer = new Uint8Array();
+        let serverWidth = 0;
+        let serverHeight = 0;
+        let serverName = '';
+        let state = 'disconnected';
+        let pixelFormat = null;
+
+        let frameCount = 0;
+        let lastFpsUpdate = Date.now();
+
+        setInterval(() => {
+            const now = Date.now();
+            const elapsed = (now - lastFpsUpdate) / 1000;
+            if (elapsed > 0) {
+                fpsInfo.textContent = `FPS: ${Math.round(frameCount / elapsed)}`;
+                frameCount = 0;
+                lastFpsUpdate = now;
+            }
+        }, 1000);
+
+        function connect() {
+            const wsUrl = `ws://${window.location.host}/websockify`;
+            ws = new WebSocket(wsUrl);
+            ws.binaryType = 'arraybuffer';
+
+            ws.onopen = () => {
+                console.log('WebSocket connected');
+                state = 'version';
+                connectBtn.disabled = true;
+                disconnectBtn.disabled = false;
+            };
+
+            ws.onmessage = (event) => {
+                handleServerMessage(new Uint8Array(event.data));
+            };
+
+            ws.onerror = (error) => {
+                console.error('WebSocket error:', error);
+                updateStatus('Error', false);
+                viewerContainer.innerHTML = '<div class="error">Connection error. Please try again.</div>';
+            };
+
+            ws.onclose = () => {
+                console.log('WebSocket closed');
+                updateStatus('Disconnected', false);
+                connectBtn.disabled = false;
+                disconnectBtn.disabled = true;
+                state = 'disconnected';
+            };
+        }
+
+        function disconnect() {
+            if (ws) {
+                ws.close();
+                ws = null;
+            }
+        }
+
+        function updateStatus(text, connected) {
+            statusText.textContent = text;
+            if (connected) {
+                statusDot.classList.add('connected');
+            } else {
+                statusDot.classList.remove('connected');
+            }
+        }
+
+        function handleServerMessage(data) {
+            buffer = appendBuffer(buffer, data);
+
+            switch (state) {
+                case 'version':
+                    if (buffer.length >= 12) {
+                        const version = new TextDecoder().decode(buffer.slice(0, 12));
+                        console.log('Server version:', version.trim());
+                        sendData(new TextEncoder().encode('RFB 003.008\n'));
+                        buffer = buffer.slice(12);
+                        state = 'security';
+                    }
+                    break;
+
+                case 'security':
+                    if (buffer.length >= 1) {
+                        const numTypes = buffer[0];
+                        if (buffer.length >= 1 + numTypes) {
+                            console.log('Security types:', Array.from(buffer.slice(1, 1 + numTypes)));
+                            sendData(new Uint8Array([1])); // Select security type 1 (None)
+                            buffer = buffer.slice(1 + numTypes);
+                            state = 'security_result';
+                        }
+                    }
+                    break;
+
+                case 'security_result':
+                    if (buffer.length >= 4) {
+                        const result = new DataView(buffer.buffer, buffer.byteOffset, 4).getUint32(0);
+                        console.log('Security result:', result);
+                        if (result === 0) {
+                            sendData(new Uint8Array([1])); // ClientInit: shared flag
+                            buffer = buffer.slice(4);
+                            state = 'server_init';
+                        } else {
+                            console.error('Security failed');
+                        }
+                    }
+                    break;
+
+                case 'server_init':
+                    if (buffer.length >= 24) {
+                        const dv = new DataView(buffer.buffer, buffer.byteOffset, 24);
+                        serverWidth = dv.getUint16(0);
+                        serverHeight = dv.getUint16(2);
+
+                        pixelFormat = {
+                            bitsPerPixel: buffer[4],
+                            depth: buffer[5],
+                            bigEndian: buffer[6],
+                            trueColor: buffer[7],
+                            redMax: dv.getUint16(8),
+                            greenMax: dv.getUint16(10),
+                            blueMax: dv.getUint16(12),
+                            redShift: buffer[14],
+                            greenShift: buffer[15],
+                            blueShift: buffer[16]
+                        };
+
+                        const nameLength = dv.getUint32(20);
+                        if (buffer.length >= 24 + nameLength) {
+                            serverName = new TextDecoder().decode(buffer.slice(24, 24 + nameLength));
+                            console.log(`Server: ${serverName} (${serverWidth}x${serverHeight})`);
+
+                            canvas.width = serverWidth;
+                            canvas.height = serverHeight;
+                            canvas.style.display = 'block';
+                            viewerContainer.querySelector('.loading')?.remove();
+
+                            buffer = buffer.slice(24 + nameLength);
+
+                            // Request updates
+                            requestFullUpdate();
+                            updateStatus('Connected', true);
+                            state = 'normal';
+                        }
+                    }
+                    break;
+
+                case 'normal':
+                    processServerMessages();
+                    break;
+            }
+        }
+
+        function processServerMessages() {
+            while (buffer.length > 0) {
+                if (buffer.length < 1) break;
+
+                const msgType = buffer[0];
+
+                switch (msgType) {
+                    case 0: // FramebufferUpdate
+                        if (!handleFramebufferUpdate()) return;
+                        break;
+                    default:
+                        console.log('Unknown message type:', msgType);
+                        buffer = buffer.slice(1);
+                }
+            }
+        }
+
+        function handleFramebufferUpdate() {
+            if (buffer.length < 4) return false;
+
+            const dv = new DataView(buffer.buffer, buffer.byteOffset, 4);
+            const numRects = dv.getUint16(2);
+
+            let offset = 4;
+
+            for (let i = 0; i < numRects; i++) {
+                if (buffer.length < offset + 12) return false;
+
+                const rectDv = new DataView(buffer.buffer, buffer.byteOffset + offset, 12);
+                const x = rectDv.getUint16(0);
+                const y = rectDv.getUint16(2);
+                const width = rectDv.getUint16(4);
+                const height = rectDv.getUint16(6);
+                const encoding = rectDv.getInt32(8);
+
+                offset += 12;
+
+                if (encoding === 0) { // Raw encoding
+                    const bytesNeeded = width * height * 4;
+                    if (buffer.length < offset + bytesNeeded) return false;
+
+                    const imageData = ctx.createImageData(width, height);
+                    const pixels = buffer.slice(offset, offset + bytesNeeded);
+
+                    for (let j = 0; j < width * height; j++) {
+                        imageData.data[j * 4 + 0] = pixels[j * 4 + 2]; // R
+                        imageData.data[j * 4 + 1] = pixels[j * 4 + 1]; // G
+                        imageData.data[j * 4 + 2] = pixels[j * 4 + 0]; // B
+                        imageData.data[j * 4 + 3] = 255;               // A
+                    }
+
+                    ctx.putImageData(imageData, x, y);
+                    offset += bytesNeeded;
+                    frameCount++;
+                } else {
+                    console.error('Unsupported encoding:', encoding);
+                    return false;
+                }
+            }
+
+            buffer = buffer.slice(offset);
+
+            // Request next update
+            requestIncrementalUpdate();
+
+            return true;
+        }
+
+        function requestFullUpdate() {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                const msg = new Uint8Array(10);
+                msg[0] = 3; // FramebufferUpdateRequest
+                msg[1] = 0; // incremental = false
+                new DataView(msg.buffer).setUint16(2, 0); // x
+                new DataView(msg.buffer).setUint16(4, 0); // y
+                new DataView(msg.buffer).setUint16(6, serverWidth);
+                new DataView(msg.buffer).setUint16(8, serverHeight);
+                sendData(msg);
+            }
+        }
+
+        function requestIncrementalUpdate() {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                const msg = new Uint8Array(10);
+                msg[0] = 3; // FramebufferUpdateRequest
+                msg[1] = 1; // incremental = true
+                new DataView(msg.buffer).setUint16(2, 0); // x
+                new DataView(msg.buffer).setUint16(4, 0); // y
+                new DataView(msg.buffer).setUint16(6, serverWidth);
+                new DataView(msg.buffer).setUint16(8, serverHeight);
+                sendData(msg);
+            }
+        }
+
+        function sendData(data) {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(data);
+            }
+        }
+
+        function appendBuffer(buf1, buf2) {
+            const tmp = new Uint8Array(buf1.length + buf2.length);
+            tmp.set(buf1, 0);
+            tmp.set(buf2, buf1.length);
+            return tmp;
+        }
+
+        // Auto-connect on load
+        window.onload = () => {
+            connect();
+        };
+    </script>
+</body>
+</html>
